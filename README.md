@@ -2,13 +2,22 @@ README.md is for any audiences.
 CLAUDE.md is for agent's development of this repo.
 
 ## Contribution Workflow
+
+Make sure that you are on a feature branch
 ```
-git branch <feature>
-..
+git checkout feature
+```
 
-git fetch origin
-
+Pull from dev
+```
 git pull origin dev
-
-git push origin <feature>
 ```
+
+Add, commit, and push
+```
+git add .
+git commit -m "your message"
+git push origin feature
+```
+
+Finally, open a pull request to merge to dev.
