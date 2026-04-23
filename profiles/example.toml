@@ -1,0 +1,33 @@
+name = "python-agentic-contributor"
+
+[discovery]
+keywords = ["python agents", "developer tools"]
+topics = ["python", "automation", "developer-tools"]
+languages = ["Python"]
+repo_limit = 5
+issue_limit = 5
+risk_strategy = "balanced"
+minimum_score = 0.45
+
+[provider]
+name = "openai"
+model = "gpt-5.4"
+reasoning_effort = "medium"
+api_base = "https://api.openai.com/v1"
+
+[runtime]
+command_timeout_seconds = 900
+max_patch_attempts = 1
+max_repository_candidates = 5
+max_issue_candidates = 5
+
+[validation]
+safe_command_prefixes = [
+  "pytest",
+  "python -m pytest",
+  "python -m unittest",
+  "npm test",
+  "npm run test",
+  "cargo test",
+  "go test ./...",
+]
