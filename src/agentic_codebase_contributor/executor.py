@@ -35,7 +35,7 @@ class CommandResult:
 
 def parse_command(command: str | Sequence[str]) -> list[str]:
     if isinstance(command, str):
-        return shlex.split(command, posix=(os.name != "nt"))
+        return shlex.split(command, posix=True)
     return list(command)
 
 

@@ -14,6 +14,7 @@ from .exceptions import ConfigurationError
 from .models import (
     ChangePlan,
     DoctorCheck,
+    GeneratedFileUpdate,
     FollowUpRecommendation,
     GeneratedPatch,
     PullRequestDraft,
@@ -59,6 +60,8 @@ class OpenAIProvider(AgentProvider):
                 "The validation_commands value must be an array of shell command strings. "
                 "Validation commands must be directly executable without shell-only syntax: "
                 "do not use environment assignments, pipes, redirects, glob expansion, `||`, `&&`, `;`, or `unset`. "
+                "Each validation command must exit 0 only when the intended condition is true. "
+                "For content checks, prefer Python assertions over raw grep commands whose exit code can be ambiguous. "
                 "The response must be valid JSON."
             ),
             prompt_payload={
@@ -71,11 +74,11 @@ class OpenAIProvider(AgentProvider):
         )
         return ChangePlan(
             summary=payload.get("summary") or target.issue.title,
-            rationale=list(payload.get("rationale") or target.rationale),
-            files_to_inspect=list(payload.get("files_to_inspect") or []),
-            validation_commands=list(payload.get("validation_commands") or []),
+            rationale=self._parse_string_list(payload.get("rationale")) or target.rationale,
+            files_to_inspect=self._parse_path_list(payload.get("files_to_inspect")),
+            validation_commands=self._parse_string_list(payload.get("validation_commands")),
             branch_name=branch_name,
-            proposed_steps=list(payload.get("proposed_steps") or []),
+            proposed_steps=self._parse_string_list(payload.get("proposed_steps")),
         )
 
     def generate_patch(
@@ -84,35 +87,57 @@ class OpenAIProvider(AgentProvider):
         target: ScoredTarget,
         snapshot: RepositorySnapshot,
         plan: ChangePlan,
+        attempt: int = 1,
+        previous_patch: GeneratedPatch | None = None,
+        previous_error: str | None = None,
     ) -> GeneratedPatch:
+        retry_guidance = ""
+        if previous_error or previous_patch:
+            retry_guidance = (
+                "A previous patch attempt failed. Return a complete replacement, not an "
+                "incremental correction. Prefer file_updates over a handwritten unified diff. "
+                "Carefully fix the apply error and keep paths relative to the repository root."
+            )
         payload = self._request_json(
             instructions=(
                 "You are generating a repository patch. "
-                "Return JSON with keys: summary, commit_message, patch, touched_files, validation_commands. "
-                "The patch value must be a unified diff that can be applied with `git apply` from the repository root. "
-                "Use exact repository-relative paths from the snapshot, include sufficient unchanged context, "
-                "and only modify files whose contents are present in repository_snapshot.focused_files. "
+                "Return JSON with keys: summary, commit_message, patch, file_updates, touched_files, validation_commands. "
+                "Prefer file_updates: an array of objects with path and content keys, where content is the complete "
+                "replacement content for an existing file whose full contents are present in repository_snapshot.focused_files. "
+                "If you cannot safely return file_updates, set file_updates to [] and make patch a unified diff "
+                "that can be applied with `git apply` from the repository root. "
+                "Use exact repository-relative paths from the snapshot and only modify files whose contents are "
+                "present in repository_snapshot.focused_files. "
                 "Validation commands must be directly executable without shell-only syntax: "
                 "do not use environment assignments, pipes, redirects, glob expansion, `||`, `&&`, `;`, or `unset`. "
+                "Each validation command must exit 0 only when the intended condition is true. "
+                "For content checks, prefer Python assertions over raw grep commands whose exit code can be ambiguous. "
                 "Do not wrap the patch in markdown fences. "
-                "The response must be valid JSON."
+                "The response must be valid JSON. "
+                f"{retry_guidance}"
             ),
             prompt_payload={
                 "target": target.to_dict(),
                 "plan": plan.to_dict(),
                 "repository_snapshot": snapshot.to_dict(),
+                "attempt": attempt,
+                "previous_patch": previous_patch.to_dict() if previous_patch else None,
+                "previous_error": previous_error,
             },
         )
         patch_text = payload.get("patch") or ""
-        if not patch_text.strip():
-            raise ConfigurationError("OpenAI provider returned an empty patch.")
+        file_updates = self._parse_file_updates(payload.get("file_updates"))
+        if not patch_text.strip() and not file_updates:
+            raise ConfigurationError("OpenAI provider returned neither a patch nor file updates.")
         return GeneratedPatch(
             summary=payload.get("summary") or plan.summary,
             commit_message=payload.get("commit_message")
             or f"Resolve #{target.issue.number}: {target.issue.title}",
             patch=patch_text,
-            touched_files=list(payload.get("touched_files") or []),
-            validation_commands=list(payload.get("validation_commands") or plan.validation_commands),
+            touched_files=self._parse_path_list(payload.get("touched_files")),
+            validation_commands=self._parse_string_list(payload.get("validation_commands"))
+            or plan.validation_commands,
+            file_updates=file_updates,
         )
 
     def draft_pull_request(
@@ -225,6 +250,58 @@ class OpenAIProvider(AgentProvider):
             raise ConfigurationError(
                 f"OpenAI provider returned non-JSON output: {raw_text[:400]}"
             ) from error
+
+    @staticmethod
+    def _parse_file_updates(raw_updates: Any) -> list[GeneratedFileUpdate]:
+        updates: list[GeneratedFileUpdate] = []
+        if not isinstance(raw_updates, list):
+            return updates
+        for raw_update in raw_updates:
+            if not isinstance(raw_update, dict):
+                continue
+            path = str(raw_update.get("path") or "").strip()
+            content = raw_update.get("content")
+            if path and isinstance(content, str):
+                updates.append(GeneratedFileUpdate(path=path, content=content))
+        return updates
+
+    @staticmethod
+    def _parse_path_list(raw_items: Any) -> list[str]:
+        paths: list[str] = []
+        if not isinstance(raw_items, list):
+            return paths
+        for raw_item in raw_items:
+            if isinstance(raw_item, str):
+                value = raw_item.strip()
+            elif isinstance(raw_item, dict):
+                value = str(raw_item.get("path") or raw_item.get("file") or "").strip()
+            else:
+                value = ""
+            if value:
+                paths.append(value)
+        return paths
+
+    @staticmethod
+    def _parse_string_list(raw_items: Any) -> list[str]:
+        values: list[str] = []
+        if not isinstance(raw_items, list):
+            return values
+        for raw_item in raw_items:
+            if isinstance(raw_item, str):
+                value = raw_item.strip()
+            elif isinstance(raw_item, dict):
+                value = str(
+                    raw_item.get("action")
+                    or raw_item.get("step")
+                    or raw_item.get("summary")
+                    or raw_item.get("reason")
+                    or ""
+                ).strip()
+            else:
+                value = ""
+            if value:
+                values.append(value)
+        return values
 
     @staticmethod
     def _extract_output_text(payload: dict[str, Any]) -> str:

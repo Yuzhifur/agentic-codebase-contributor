@@ -17,7 +17,7 @@ api_base = "https://api.openai.com/v1"
 
 [runtime]
 command_timeout_seconds = 900
-max_patch_attempts = 1
+max_patch_attempts = 2
 max_repository_candidates = 5
 max_issue_candidates = 5
 

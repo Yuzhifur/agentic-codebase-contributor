@@ -42,6 +42,9 @@ class AgentProvider(ABC):
         target: ScoredTarget,
         snapshot: RepositorySnapshot,
         plan: ChangePlan,
+        attempt: int = 1,
+        previous_patch: GeneratedPatch | None = None,
+        previous_error: str | None = None,
     ) -> GeneratedPatch:
         raise NotImplementedError
 

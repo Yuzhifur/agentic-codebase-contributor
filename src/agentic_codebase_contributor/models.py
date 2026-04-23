@@ -7,6 +7,44 @@ from enum import Enum
 from typing import Any
 
 
+def _coerce_string_list(raw_items: Any) -> list[str]:
+    values: list[str] = []
+    if not isinstance(raw_items, list):
+        return values
+    for raw_item in raw_items:
+        if isinstance(raw_item, str):
+            value = raw_item.strip()
+        elif isinstance(raw_item, dict):
+            value = str(
+                raw_item.get("action")
+                or raw_item.get("step")
+                or raw_item.get("summary")
+                or raw_item.get("reason")
+                or ""
+            ).strip()
+        else:
+            value = ""
+        if value:
+            values.append(value)
+    return values
+
+
+def _coerce_path_list(raw_items: Any) -> list[str]:
+    paths: list[str] = []
+    if not isinstance(raw_items, list):
+        return paths
+    for raw_item in raw_items:
+        if isinstance(raw_item, str):
+            value = raw_item.strip()
+        elif isinstance(raw_item, dict):
+            value = str(raw_item.get("path") or raw_item.get("file") or "").strip()
+        else:
+            value = ""
+        if value:
+            paths.append(value)
+    return paths
+
+
 class RunMode(str, Enum):
     HITL = "hitl"
     FULL_AUTO = "full-auto"
@@ -270,11 +308,27 @@ class ChangePlan:
     def from_dict(cls, data: dict[str, Any]) -> "ChangePlan":
         return cls(
             summary=data.get("summary") or "",
-            rationale=list(data.get("rationale") or []),
-            files_to_inspect=list(data.get("files_to_inspect") or []),
-            validation_commands=list(data.get("validation_commands") or []),
+            rationale=_coerce_string_list(data.get("rationale")),
+            files_to_inspect=_coerce_path_list(data.get("files_to_inspect")),
+            validation_commands=_coerce_string_list(data.get("validation_commands")),
             branch_name=data.get("branch_name") or "",
-            proposed_steps=list(data.get("proposed_steps") or []),
+            proposed_steps=_coerce_string_list(data.get("proposed_steps")),
+        )
+
+
+@dataclass(slots=True)
+class GeneratedFileUpdate:
+    path: str
+    content: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"path": self.path, "content": self.content}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "GeneratedFileUpdate":
+        return cls(
+            path=data.get("path") or "",
+            content=data.get("content") or "",
         )
 
 
@@ -285,6 +339,7 @@ class GeneratedPatch:
     patch: str
     touched_files: list[str] = field(default_factory=list)
     validation_commands: list[str] = field(default_factory=list)
+    file_updates: list[GeneratedFileUpdate] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -293,6 +348,7 @@ class GeneratedPatch:
             "patch": self.patch,
             "touched_files": self.touched_files,
             "validation_commands": self.validation_commands,
+            "file_updates": [update.to_dict() for update in self.file_updates],
         }
 
     @classmethod
@@ -303,6 +359,10 @@ class GeneratedPatch:
             patch=data.get("patch") or "",
             touched_files=list(data.get("touched_files") or []),
             validation_commands=list(data.get("validation_commands") or []),
+            file_updates=[
+                GeneratedFileUpdate.from_dict(update)
+                for update in data.get("file_updates") or []
+            ],
         )
 
 

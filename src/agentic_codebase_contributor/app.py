@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 
@@ -19,7 +20,7 @@ from .workspace import WorkspaceManager
 class ContributorApplication:
     def __init__(self, *, root: Path | None = None) -> None:
         self.paths = ApplicationPaths.from_root((root or Path.cwd()).resolve())
-        self.runner = CommandRunner()
+        self.runner = CommandRunner(base_env=self._base_environment())
         self.store = StateStore(self.paths)
         self.github = GitHubAdapter(self.runner)
         self.discovery = DiscoveryService(self.github)
@@ -87,3 +88,13 @@ class ContributorApplication:
             workspaces=self.workspaces,
             runner=self.runner,
         )
+
+    @staticmethod
+    def _base_environment() -> dict[str, str]:
+        env = dict(os.environ)
+        executable_dir = str(Path(sys.executable).resolve().parent)
+        path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
+        path_entries = env.get(path_key, "").split(os.pathsep) if env.get(path_key) else []
+        if executable_dir not in path_entries:
+            env[path_key] = os.pathsep.join([executable_dir, *path_entries])
+        return env

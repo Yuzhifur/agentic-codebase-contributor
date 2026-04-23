@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .exceptions import ConfigurationError
 from .executor import CommandRunner
-from .models import RepositorySnapshot
+from .models import GeneratedFileUpdate, RepositorySnapshot
 from .state import ApplicationPaths
 
 
@@ -43,6 +43,62 @@ class WorkspaceManager:
             timeout=30,
             input_text=patch,
         )
+
+    def apply_file_updates(
+        self,
+        repo_dir: Path,
+        file_updates: list[GeneratedFileUpdate],
+        *,
+        allowed_paths: set[str],
+    ) -> None:
+        if not file_updates:
+            raise ConfigurationError("Generated file updates were empty.")
+
+        repo_root = repo_dir.resolve()
+        normalized_allowed_paths = {
+            self._normalize_relative_path(path)
+            for path in allowed_paths
+        }
+        pending_writes: list[tuple[Path, str]] = []
+        seen_paths: set[str] = set()
+
+        for update in file_updates:
+            relative_path = self._normalize_relative_path(update.path)
+            if not relative_path:
+                raise ConfigurationError("Generated file update path was empty.")
+            if relative_path in seen_paths:
+                raise ConfigurationError(
+                    f"Generated file updates contained duplicate path: {relative_path}"
+                )
+            seen_paths.add(relative_path)
+            if relative_path not in normalized_allowed_paths:
+                raise ConfigurationError(
+                    f"Generated file update path was not in the focused file snapshot: {relative_path}"
+                )
+
+            target = (repo_root / relative_path).resolve()
+            try:
+                target.relative_to(repo_root)
+            except ValueError as error:
+                raise ConfigurationError(
+                    f"Generated file update path escapes the repository: {relative_path}"
+                ) from error
+            if not target.is_file():
+                raise ConfigurationError(
+                    f"Generated file update target is not an existing file: {relative_path}"
+                )
+            pending_writes.append((target, update.content))
+
+        for target, content in pending_writes:
+            target.write_bytes(content.encode("utf-8"))
+
+    @staticmethod
+    def _normalize_relative_path(path: str) -> str:
+        normalized = path.replace("\\", "/").strip()
+        candidate = Path(normalized)
+        if not normalized or candidate.is_absolute() or ".." in candidate.parts:
+            return ""
+        return candidate.as_posix()
 
     def build_snapshot(
         self,

@@ -17,6 +17,11 @@ class ExecutorTests(unittest.TestCase):
         self.assertTrue(command_matches_prefix(parsed, ["git", "status"]))
         self.assertFalse(command_matches_prefix(parsed, ["pytest"]))
 
+    def test_parse_command_removes_quotes_from_python_snippets(self) -> None:
+        parsed = parse_command("python -c \"print('ok')\"")
+
+        self.assertEqual(parsed, ["python", "-c", "print('ok')"])
+
     def test_scrubbed_environment_removes_github_and_openai_secrets(self) -> None:
         runner = CommandRunner(
             base_env={

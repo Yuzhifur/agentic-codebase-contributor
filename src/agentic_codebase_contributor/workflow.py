@@ -10,7 +10,7 @@ from .discovery import DiscoveryService
 from .exceptions import ConfigurationError, ContributorError, ExternalCommandError
 from .executor import CommandRunner, command_matches_prefix, parse_command
 from .github_adapter import GitHubAdapter
-from .models import PendingCheckpoint, RunMode, RunPhase, RunState, ValidationResult
+from .models import GeneratedPatch, PendingCheckpoint, RunMode, RunPhase, RunState, ValidationResult
 from .provider import AgentProvider
 from .state import StateStore
 from .workspace import WorkspaceManager
@@ -183,14 +183,11 @@ class BaseWorkflow:
             repo_dir,
             focused_files=state.plan.files_to_inspect,
         )
-        patch = self.provider.generate_patch(
-            target=state.selected_target,
-            snapshot=focused_snapshot,
-            plan=state.plan,
+        patch = self._generate_and_apply_patch_with_retries(
+            state=state,
+            repo_dir=repo_dir,
+            focused_snapshot=focused_snapshot,
         )
-        state.generated_patch = patch
-        self.store.save(state)
-        self.workspaces.apply_patch(repo_dir, patch.patch)
         if not self.workspaces.has_changes(repo_dir):
             raise ConfigurationError("Provider patch applied cleanly but produced no working tree changes.")
 
@@ -226,6 +223,74 @@ class BaseWorkflow:
         state.pending_checkpoint = None
         self.store.save(state)
         return state
+
+    def _generate_and_apply_patch_with_retries(
+        self,
+        *,
+        state: RunState,
+        repo_dir: Path,
+        focused_snapshot,
+    ):
+        if state.selected_target is None or state.plan is None:
+            raise ConfigurationError("Patch generation requires a selected target and plan.")
+
+        max_attempts = max(self.profile.runtime.max_patch_attempts, 1)
+        previous_patch = None
+        previous_error: str | None = None
+
+        for attempt in range(1, max_attempts + 1):
+            patch = self.provider.generate_patch(
+                target=state.selected_target,
+                snapshot=focused_snapshot,
+                plan=state.plan,
+                attempt=attempt,
+                previous_patch=previous_patch,
+                previous_error=previous_error,
+            )
+            state.generated_patch = patch
+            self.store.save(state)
+
+            try:
+                self._apply_generated_patch(
+                    repo_dir=repo_dir,
+                    patch=patch,
+                    focused_snapshot=focused_snapshot,
+                )
+                self.store.save(state)
+                return patch
+            except ContributorError as error:
+                previous_patch = patch
+                previous_error = self._format_error(error)
+                if attempt >= max_attempts:
+                    raise ConfigurationError(
+                        "Provider patch failed to apply after "
+                        f"{max_attempts} attempt(s). Last error: {previous_error}"
+                    ) from error
+
+        raise ConfigurationError("Provider patch failed to apply.")
+
+    def _apply_generated_patch(
+        self,
+        *,
+        repo_dir: Path,
+        patch: GeneratedPatch,
+        focused_snapshot,
+    ) -> None:
+        if patch.file_updates:
+            self.workspaces.apply_file_updates(
+                repo_dir,
+                patch.file_updates,
+                allowed_paths=set(focused_snapshot.focused_files),
+            )
+            diff = self.workspaces.diff(repo_dir)
+            if not diff.strip():
+                raise ConfigurationError("Generated file updates produced no working tree diff.")
+            patch.patch = diff
+            if not patch.touched_files:
+                patch.touched_files = [update.path for update in patch.file_updates]
+            return
+
+        self.workspaces.apply_patch(repo_dir, patch.patch)
 
     def _phase_pr_approval(self, state: RunState) -> RunState:
         if self.approvals.should_pause(state, PendingCheckpoint.PR):

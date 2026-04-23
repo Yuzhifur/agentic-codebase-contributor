@@ -135,6 +135,9 @@ class StubProvider(AgentProvider):
         target: ScoredTarget,
         snapshot: RepositorySnapshot,
         plan: ChangePlan,
+        attempt: int = 1,
+        previous_patch: GeneratedPatch | None = None,
+        previous_error: str | None = None,
     ) -> GeneratedPatch:
         return self._patch or GeneratedPatch(
             summary="Document the local workflow in README.",
